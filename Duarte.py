@@ -1,175 +1,181 @@
-"""Analisador de logs de autenticação (auth.log) - deteção de ataques."""
+"""Opção B - Analisador de Logs (deteção de ataques em auth.log)."""
+import csv          # escrever ficheiros CSV
+import ipaddress    # validar endereços IP
+import re           # expressões regulares (procurar padrões no texto)
 
-import csv
-import ipaddress
-import re
-
-
-def extrair(linha):
-    """Devolve (resultado, utilizador, ip, hora, vezes) ou None se não interessar."""
-    if "sshd" not in linha:
-        return None
-
-    if "Failed password for " in linha:
-        resultado = "falha"
-        resto = linha.split("Failed password for ", 1)[1]
-    elif "Accepted password for " in linha or "Accepted publickey for " in linha:
-        resultado = "sucesso"
-        resto = linha.split(" for ", 1)[1]
-    else:
-        return None
-
-    if resto.startswith("invalid user "):
-        resto = resto[len("invalid user "):]
-
-    # rsplit: o nome de utilizador é escolhido pelo atacante e pode conter " from "
-    partes = resto.rsplit(" from ", 1)
-    if len(partes) != 2 or not partes[1].split():
-        return None
-    utilizador = partes[0]
-    ip = partes[1].split()[0]
-
-    try:
-        ipaddress.ip_address(ip)
-    except ValueError:
-        return None
-
-    hora = None
-    encontrado = re.search(r"(\d{2}):\d{2}:\d{2}", linha)
-    if encontrado:
-        hora = int(encontrado.group(1))
-
-    # O syslog às vezes agrupa linhas: "message repeated 3 times: [ ... ]"
-    vezes = 1
-    repetida = re.search(r"message repeated (\d+) times", linha)
-    if repetida:
-        vezes = int(repetida.group(1))
-
-    return resultado, utilizador, ip, hora, vezes
+TOP = 10            # quantos IPs e utilizadores aparecem no top
 
 
-def somar(dicionario, chave, quantidade):
-    dicionario[chave] = dicionario.get(chave, 0) + quantidade
-
-
-def analisar(caminho):
-    dados = {
-        "falhas": 0,
-        "sucessos": 0,
-        "ips": {},            # IP -> falhas
-        "ips_sucesso": {},    # IP -> sucessos
-        "utilizadores": {},   # utilizador -> falhas
-        "horas": {},          # hora -> falhas
-        "suspeitos": [],      # (IP, utilizador) com sucesso depois de falhas
-    }
-
-    with open(caminho, "r", encoding="utf-8", errors="replace") as ficheiro:
-        for linha in ficheiro:
-            evento = extrair(linha)
-            if evento is None:
-                continue
-            resultado, utilizador, ip, hora, vezes = evento
-
-            if resultado == "falha":
-                dados["falhas"] += vezes
-                somar(dados["ips"], ip, vezes)
-                somar(dados["utilizadores"], utilizador, vezes)
-                if hora is not None:
-                    somar(dados["horas"], hora, vezes)
-            else:
-                dados["sucessos"] += vezes
-                somar(dados["ips_sucesso"], ip, vezes)
-                if ip in dados["ips"]:
-                    dados["suspeitos"].append((ip, utilizador))
-
-    return dados
+def somar(dicionario, chave, n=1):
+    """Soma n ao contador de uma chave (cria-a se ainda não existir)."""
+    dicionario[chave] = dicionario.get(chave, 0) + n  # get devolve 0 se não existir
 
 
 def ordenar(dicionario):
     """Lista de (chave, total), do maior para o menor."""
-    return sorted(dicionario.items(), key=lambda par: (-par[1], str(par[0])))
+    # par é (chave, total); par[1] manda ordenar pelo total
+    return sorted(dicionario.items(), key=lambda par: par[1], reverse=True)
 
 
-def criar_relatorio(dados, limite, caminho_log):
-    brute = [(ip, n) for ip, n in ordenar(dados["ips"]) if n > limite]
-    linhas = [
-        "=== RELATÓRIO DE ANÁLISE DE LOGS ===",
-        f"Ficheiro analisado: {caminho_log}",
-        f"Logins falhados: {dados['falhas']}",
-        f"Logins com sucesso: {dados['sucessos']}",
-        "",
-        "--- Top 10 IPs atacantes ---",
-    ]
-    linhas += [f"{ip:<40} {n}" for ip, n in ordenar(dados["ips"])[:10]]
+def extrair(linha):
+    """Devolve (sucesso, utilizador, ip), ou None se a linha não for um login."""
+    # 1. Descobrir se a linha é uma falha, um sucesso ou outra coisa
+    if "Failed password for " in linha or "Failed publickey for " in linha:
+        sucesso = False
+    elif "Accepted password for " in linha or "Accepted publickey for " in linha:
+        sucesso = True
+    else:
+        return None  # não é uma tentativa de login, ignora-se
 
-    linhas += ["", "--- Top 10 utilizadores mais visados ---"]
-    linhas += [f"{u:<40} {n}" for u, n in ordenar(dados["utilizadores"])[:10]]
+    # 2. Ficar só com o texto depois de " for "
+    resto = linha.split(" for ", 1)[1]
+    if " from " not in resto:
+        return None  # linha incompleta
+    # rsplit: usa o ÚLTIMO "from", porque o nome de utilizador é escolhido pelo atacante
+    utilizador, origem = resto.rsplit(" from ", 1)
+    # Utilizadores que não existem aparecem como "invalid user nome"
+    if utilizador.startswith("invalid user "):
+        utilizador = utilizador[len("invalid user "):]  # corta esse prefixo
+
+    # 3. O IP é a primeira palavra depois do "from"
+    partes = origem.split()
+    if not partes:
+        return None
+    try:
+        ipaddress.ip_address(partes[0])  # garante que é mesmo um IP
+    except ValueError:
+        return None
+    return sucesso, utilizador, partes[0]
+
+
+def analisar(caminho):
+    """Lê o ficheiro linha a linha e conta tudo."""
+    # ips = falhas por IP; ips_ok = sucessos por IP
+    dados = {"falhados": 0, "sucessos": 0, "ips": {}, "ips_ok": {},
+             "utilizadores": {}, "horas": {}}
+
+    # errors="replace" evita que um caracter estranho faça o programa parar
+    with open(caminho, "r", encoding="utf-8", errors="replace") as ficheiro:
+        for linha in ficheiro:
+            resultado = extrair(linha)
+            if resultado is None:
+                continue  # passa à linha seguinte
+            sucesso, utilizador, ip = resultado
+
+            # "message repeated 5 times: [...]" vale por 5 tentativas
+            repetida = re.search(r"message repeated (\d+) times", linha)
+            n = int(repetida.group(1)) if repetida else 1
+
+            if sucesso:
+                dados["sucessos"] += n
+                somar(dados["ips_ok"], ip, n)
+            else:
+                dados["falhados"] += n
+                somar(dados["ips"], ip, n)
+                somar(dados["utilizadores"], utilizador, n)
+                # Procura HH:MM:SS e guarda só a hora (HH)
+                hora = re.search(r"(\d{2}):\d{2}:\d{2}", linha)
+                if hora:
+                    somar(dados["horas"], hora.group(1), n)
+    return dados
+
+
+def criar_relatorio(dados, suspeitos, limite):
+    """Constrói o texto do relatório."""
+    # Junta-se cada linha a uma lista e no fim transforma-se num só texto
+    linhas = ["=== RELATÓRIO DE ANÁLISE DO auth.log ===",
+              f"Logins falhados:     {dados['falhados']}",
+              f"Logins com sucesso:  {dados['sucessos']}",
+              "", f"--- Top {TOP} IPs atacantes ---"]
+    for ip, total in ordenar(dados["ips"])[:TOP]:  # [:TOP] = só os primeiros
+        linhas.append(f"{ip:<40} {total}")         # <40 alinha em colunas
+
+    linhas += ["", f"--- Top {TOP} utilizadores mais visados ---"]
+    for nome, total in ordenar(dados["utilizadores"])[:TOP]:
+        # !r mostra o nome entre plicas e torna visíveis caracteres escondidos
+        linhas.append(f"{nome!r:<40} {total}")
 
     linhas += ["", f"--- Brute-force (mais de {limite} falhas) ---"]
-    linhas += [f"{ip:<40} {n}" for ip, n in brute] or ["Nenhum"]
+    if not suspeitos:
+        linhas.append("Nenhum IP ultrapassou o limite.")
+    for ip, total in suspeitos:
+        aviso = ""
+        # Muitas falhas e também um sucesso: a conta pode estar comprometida
+        if ip in dados["ips_ok"]:
+            aviso = "  <-- ATENÇÃO: também teve login com sucesso!"
+        linhas.append(f"{ip:<40} {total}{aviso}")
 
+    # Gráfico de barras com "#": a hora com mais ataques tem 30
     linhas += ["", "--- Ataques por hora do dia ---"]
-    for hora in range(24):
-        total = dados["horas"].get(hora, 0)
-        barra = ""
-        if total:
-            maximo = max(dados["horas"].values())
-            barra = "#" * max(1, total * 40 // maximo)
-        linhas.append(f"{hora:02d}h {total:>6} {barra}")
-
-    linhas += ["", "--- ALERTA: login com sucesso depois de falhas ---"]
-    suspeitos = sorted(set(dados["suspeitos"]))
-    linhas += [f"{ip} entrou como {u}" for ip, u in suspeitos] or ["Nenhum"]
-
-    return "\n".join(linhas) + "\n", brute
+    maximo = max(dados["horas"].values(), default=0)
+    for hora, total in sorted(dados["horas"].items()):
+        barra = "#" * max(1, round(total / maximo * 30))
+        linhas.append(f"{hora}h {total:>7}  {barra}")
+    return "\n".join(linhas) + "\n"
 
 
-def exportar_csv(dados, limite, caminho):
-    with open(caminho, "w", newline="", encoding="utf-8") as ficheiro:
-        escritor = csv.writer(ficheiro)
-        escritor.writerow(["ip", "falhas", "sucessos", "brute_force"])
-        todos = set(dados["ips"]) | set(dados["ips_sucesso"])
-        for ip in sorted(todos, key=lambda i: (-dados["ips"].get(i, 0), i)):
-            falhas = dados["ips"].get(ip, 0)
-            sucessos = dados["ips_sucesso"].get(ip, 0)
-            escritor.writerow([ip, falhas, sucessos, "sim" if falhas > limite else "nao"])
+def escrever_csv(nome, cabecalho, linhas):
+    """Grava uma tabela num ficheiro CSV."""
+    # utf-8-sig e ";" para abrir bem no Excel em português
+    with open(nome, "w", newline="", encoding="utf-8-sig") as ficheiro:
+        escritor = csv.writer(ficheiro, delimiter=";")
+        escritor.writerow(cabecalho)  # primeira linha: nomes das colunas
+        escritor.writerows(linhas)    # restantes linhas: os dados
 
 
-def pedir_limite():
+def seguro(texto):
+    """Impede que o Excel execute um nome de utilizador como fórmula."""
+    return "'" + texto if texto.startswith(("=", "+", "-", "@")) else texto
+
+
+def pedir_dados():
+    """Pede o ficheiro e o limite, repetindo até serem válidos."""
     while True:
-        resposta = input("Limite de tentativas para brute-force: ").strip()
-        if resposta.isdecimal():
-            return int(resposta)
-        print("Escreve um número inteiro (0 ou mais).")
+        # strip('"') tira as aspas de um caminho colado do Explorador do Windows
+        caminho = input("Caminho do auth.log: ").strip().strip('"')
+        try:
+            dados = analisar(caminho)
+            break  # correu bem, sai do ciclo
+        except OSError as erro:
+            print("Não consegui ler o ficheiro:", erro)
+
+    while True:
+        texto = input("Limite de tentativas para brute-force: ").strip()
+        if texto.isdecimal():  # só aceita algarismos
+            return dados, int(texto)
+        print("Escreve um número inteiro (ex.: 5).")
 
 
 def main():
-    caminho = input("Caminho do auth.log: ").strip().strip('"')
-    try:
-        dados = analisar(caminho)
-    except OSError as erro:
-        print(f"Não consegui abrir o ficheiro: {erro}")
-        return
+    dados, limite = pedir_dados()
+    # IPs com MAIS falhas do que o limite
+    suspeitos = [(ip, n) for ip, n in ordenar(dados["ips"]) if n > limite]
 
-    if dados["falhas"] == 0 and dados["sucessos"] == 0:
-        print("Não encontrei logins SSH. Confirma o formato do log.")
-        return
-
-    limite = pedir_limite()
-    relatorio, brute = criar_relatorio(dados, limite, caminho)
+    # Relatório: mostra no ecrã e grava em ficheiro
+    relatorio = criar_relatorio(dados, suspeitos, limite)
     print("\n" + relatorio)
-
     with open("relatorio.txt", "w", encoding="utf-8") as ficheiro:
         ficheiro.write(relatorio)
 
-    exportar_csv(dados, limite, "resultados.csv")
+    # Exportar CSV. O set junta os IPs com falhas e com sucessos sem repetir
+    todos_ips = set(dados["ips"]) | set(dados["ips_ok"])
+    nomes_suspeitos = [ip for ip, n in suspeitos]
+    escrever_csv("ips.csv", ["ip", "falhados", "sucessos", "brute_force"],
+                 [[ip, dados["ips"].get(ip, 0), dados["ips_ok"].get(ip, 0),
+                   "sim" if ip in nomes_suspeitos else "nao"]
+                  for ip in sorted(todos_ips)])
+    escrever_csv("utilizadores.csv", ["utilizador", "falhados"],
+                 [[seguro(u), n] for u, n in ordenar(dados["utilizadores"])])
+    escrever_csv("horas.csv", ["hora", "falhados"], sorted(dados["horas"].items()))
 
+    # Lista de IPs a bloquear, um por linha
     with open("ips_bloquear.txt", "w", encoding="utf-8") as ficheiro:
-        for ip, _ in brute:
+        for ip in nomes_suspeitos:
             ficheiro.write(ip + "\n")
 
-    print("Criados: relatorio.txt, resultados.csv, ips_bloquear.txt")
+    print("Criados: relatorio.txt, ips.csv, utilizadores.csv, horas.csv, ips_bloquear.txt")
 
 
+# Só corre o main() se o ficheiro for executado diretamente (e não importado)
 if __name__ == "__main__":
     main()
