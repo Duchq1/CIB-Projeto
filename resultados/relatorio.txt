@@ -1,0 +1,64 @@
+==================================================
+RELATÓRIO DE ANÁLISE DE LOGS
+==================================================
+Ficheiro analisado : C:\Users\gabri\Documents\GitHub\CIB-Projeto\auth_exemplo.log
+Linhas lidas       : 45
+Logins falhados    : 37
+Logins com sucesso : 5
+IPs atacantes      : 8
+
+--- Top 10 IPs atacantes ---
+61.177.173.22                            9
+185.220.101.45                           7
+103.21.244.10                            6
+193.168.1.45                             5
+203.0.113.77                             4
+91.134.188.12                            3
+45.155.205.88                            2
+192.168.1.20                             1
+
+--- Top 10 utilizadores mais visados ---
+'root'                                   16
+'admin'                                  6
+'test'                                   2
+'pi'                                     2
+'support'                                2
+'backup'                                 2
+'ubuntu'                                 1
+'guest'                                  1
+'deploy'                                 1
+'oracle'                                 1
+
+--- Brute-force (mais de 5 tentativas) ---
+61.177.173.22                            9
+185.220.101.45                           7
+103.21.244.10                            6
+
+--- ALERTA: IPs suspeitos que conseguiram entrar ---
+Nenhum.
+
+--- Ataques por hora do dia ---
+00h |      0 
+01h |      0 
+02h |      7 ##################
+03h |     12 ##############################
+04h |      5 ############
+05h |      0 
+06h |      0 
+07h |      0 
+08h |      0 
+09h |      0 
+10h |      0 
+11h |      2 #####
+12h |      0 
+13h |      0 
+14h |      6 ###############
+15h |      0 
+16h |      0 
+17h |      0 
+18h |      1 ##
+19h |      0 
+20h |      0 
+21h |      0 
+22h |      0 
+23h |      4 ##########
