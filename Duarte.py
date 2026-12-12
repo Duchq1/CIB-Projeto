@@ -1,6 +1,7 @@
 """Opção B - Analisador de Logs (deteção de ataques em auth.log)."""
 import csv          # escrever ficheiros CSV
 import ipaddress    # validar endereços IP
+import os           # caminhos e pastas
 import re           # expressões regulares (procurar padrões no texto)
 
 TOP = 10            # quantos IPs e utilizadores aparecem no top
@@ -151,6 +152,10 @@ def main():
     # IPs com MAIS falhas do que o limite
     suspeitos = [(ip, n) for ip, n in ordenar(dados["ips"]) if n > limite]
 
+    # Grava os ficheiros na pasta do script, seja de onde for que é executado
+    pasta = os.path.dirname(os.path.abspath(__file__))
+    os.chdir(pasta)
+
     # Relatório: mostra no ecrã e grava em ficheiro
     relatorio = criar_relatorio(dados, suspeitos, limite)
     print("\n" + relatorio)
@@ -174,6 +179,8 @@ def main():
             ficheiro.write(ip + "\n")
 
     print("Criados: relatorio.txt, ips.csv, utilizadores.csv, horas.csv, ips_bloquear.txt")
+    print("Pasta:", pasta)
+    print(f"IPs a bloquear ({len(nomes_suspeitos)}):", ", ".join(nomes_suspeitos) or "nenhum")
 
 
 # Só corre o main() se o ficheiro for executado diretamente (e não importado)
